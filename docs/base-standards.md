@@ -14,14 +14,8 @@ alwaysApply: true
 - **Pattern Detection**: Detect and highlight repeated code patterns.
 
 ## 2. Language Standards
-- **English Only**: All technical artifacts must always use English, including:
-    - Code (variables, functions, classes, comments, error messages, log messages)
-    - Documentation (README, guides, API docs)
-    - Jira tickets (titles, descriptions, comments)
-    - Data schemas and database names
-    - Configuration files and scripts
-    - Git commit messages
-    - Test names and descriptions
+- **English**: Code, variable names, function names, comments, error messages, log messages, git commit messages, database schema names, configuration files, and technical documentation.
+- **Spanish exception**: Spec files (`specs/*.md`) and test descriptions (`it('...')`, `describe('...')`) use Spanish — this is the domain language of El Espía del Día and matches how the game concepts are expressed by the team.
 
 ## 3. Specific standards
 

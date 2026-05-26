@@ -1,372 +1,232 @@
-# Data Model Documentation
+---
+description: Data model for El Espía del Día — entity definitions, field constraints, relationships, and domain vocabulary
+alwaysApply: true
+---
 
-This document describes the data model for the LTI (Learning Tracking Initiative) application, including entity descriptions, field definitions, relationships, and an entity-relationship diagram.
+# Data Model — El Espía del Día
 
-## Model Descriptions
+## Domain Vocabulary
 
-### 1. Candidate
-Represents a job candidate who can apply for positions within the system.
+| Term | Description |
+|---|---|
+| **User** | Registered player with a unique `uuid`. Can belong to multiple groups simultaneously. |
+| **Group** | 3–10 members sharing daily rounds. Has a visible name and a 6-letter uppercase `invite_code`. |
+| **Member** | User-group relationship. Accumulates `season_points` and `total_points`. |
+| **Season** | 21-round cycle within a group. Has a sequential number, status, and an end champion. |
+| **Round** | One full game within a group. Has exactly one spy, one `topic_normal`, one `topic_spy`. |
+| **Spy** | One randomly selected member per round (server-side only). Identity hidden until reveal. |
+| **Answer** | Free-text response submitted during `answering` state. Exactly one per member per round. |
+| **Vote** | Accusation cast during `voting` state. One per member per round. Cannot self-vote. |
+| **Topic** | Pair of related strings: `topic_normal` (most players) and `topic_spy` (the spy). |
+| **Invite Code** | 6 uppercase letters A–Z, unique system-wide, auto-generated on group creation. |
+| **Streak** | Consecutive days within a season where all members completed the round. |
 
-**Fields:**
-- `id`: Unique identifier for the candidate (Primary Key)
-- `firstName`: Candidate's first name (max 100 characters)
-- `lastName`: Candidate's last name (max 100 characters)
-- `email`: Candidate's unique email address (max 255 characters)
-- `phone`: Candidate's phone number (optional, max 15 characters)
-- `address`: Candidate's address (optional, max 100 characters)
+## Tables
 
-**Validation Rules:**
-- First name and last name are required, 2-100 characters, letters only
-- Email is required, must be unique, and follow valid email format
-- Phone is optional but must follow Spanish format (6|7|9)XXXXXXXX if provided
-- Address is optional but cannot exceed 100 characters
-- Maximum of 3 education records per candidate
+### `groups`
 
-**Relationships:**
-- `educations`: One-to-many relationship with Education model
-- `workExperiences`: One-to-many relationship with WorkExperience model
-- `resumes`: One-to-many relationship with Resume model
-- `applications`: One-to-many relationship with Application model
+| Column | Type | Constraints |
+|---|---|---|
+| `id` | UUID | PRIMARY KEY, DEFAULT gen_random_uuid() |
+| `name` | VARCHAR(30) | NOT NULL, CHECK(length >= 3) |
+| `invite_code` | VARCHAR(6) | NOT NULL, UNIQUE, CHECK(^[A-Z]{6}$) |
+| `creator_id` | UUID | NOT NULL, REFERENCES auth.users(id) |
+| `created_at` | TIMESTAMPTZ | DEFAULT NOW() |
 
-### 2. Education
-Represents educational background information for candidates.
+### `group_members`
 
-**Fields:**
-- `id`: Unique identifier for the education record (Primary Key)
-- `institution`: Name of the educational institution (max 100 characters)
-- `title`: Degree or certification title obtained (max 250 characters)
-- `startDate`: Start date of the education period
-- `endDate`: End date of the education period (optional, null if ongoing)
-- `candidateId`: Foreign key referencing the Candidate
+| Column | Type | Constraints |
+|---|---|---|
+| `id` | UUID | PRIMARY KEY, DEFAULT gen_random_uuid() |
+| `group_id` | UUID | NOT NULL, REFERENCES groups(id) ON DELETE CASCADE |
+| `user_id` | UUID | NOT NULL, REFERENCES auth.users(id) |
+| `season_points` | INTEGER | NOT NULL, DEFAULT 0 |
+| `total_points` | INTEGER | NOT NULL, DEFAULT 0 |
+| `times_spy` | INTEGER | NOT NULL, DEFAULT 0 |
+| `correct_detections` | INTEGER | NOT NULL, DEFAULT 0 |
+| `joined_at` | TIMESTAMPTZ | DEFAULT NOW() |
+| | | UNIQUE(group_id, user_id) |
 
-**Validation Rules:**
-- Institution is required and cannot exceed 100 characters
-- Title is required and cannot exceed 250 characters
-- Start date is required and must be in valid date format
-- End date is optional but must be valid if provided
-- Maximum of 3 education records per candidate
+**Rules:**
+- `season_points` reset to 0 at the start of each new season.
+- `total_points` never reset.
+- Max 10 members per group (enforced at application level).
 
-**Relationships:**
-- `candidate`: Many-to-one relationship with Candidate model
+### `seasons`
 
-### 3. WorkExperience
-Represents work history and professional experience for candidates.
+| Column | Type | Constraints |
+|---|---|---|
+| `id` | UUID | PRIMARY KEY, DEFAULT gen_random_uuid() |
+| `group_id` | UUID | NOT NULL, REFERENCES groups(id) ON DELETE CASCADE |
+| `season_number` | INTEGER | NOT NULL |
+| `status` | TEXT | NOT NULL, CHECK(status IN ('active', 'completed')) |
+| `champion_user_id` | UUID | REFERENCES auth.users(id) |
+| `started_at` | TIMESTAMPTZ | DEFAULT NOW() |
+| `ended_at` | TIMESTAMPTZ | |
+| | | UNIQUE(group_id, season_number) |
 
-**Fields:**
-- `id`: Unique identifier for the work experience record (Primary Key)
-- `company`: Name of the company or organization (max 100 characters)
-- `position`: Job title or position held (max 100 characters)
-- `description`: Description of responsibilities and achievements (optional, max 200 characters)
-- `startDate`: Start date of the work experience
-- `endDate`: End date of the work experience (optional, null if current)
-- `candidateId`: Foreign key referencing the Candidate
+**Rules:**
+- Only one active season per group at a time.
+- A new season is started manually by the group creator, or auto-starts 24 hours after the previous one completed.
+- `champion_user_id` is set when the season completes (member with most `total_points` that season). Ties allowed.
 
-**Validation Rules:**
-- Company name is required and cannot exceed 100 characters
-- Position is required and cannot exceed 100 characters
-- Description is optional but cannot exceed 200 characters if provided
-- Start date is required and must be in valid date format
-- End date is optional but must be valid if provided
+### `rounds`
 
-**Relationships:**
-- `candidate`: Many-to-one relationship with Candidate model
+| Column | Type | Constraints |
+|---|---|---|
+| `id` | UUID | PRIMARY KEY, DEFAULT gen_random_uuid() |
+| `season_id` | UUID | NOT NULL, REFERENCES seasons(id) ON DELETE CASCADE |
+| `group_id` | UUID | NOT NULL, REFERENCES groups(id) ON DELETE CASCADE |
+| `spy_user_id` | UUID | NOT NULL, REFERENCES auth.users(id) |
+| `topic_normal` | TEXT | NOT NULL |
+| `topic_spy` | TEXT | NOT NULL |
+| `status` | TEXT | NOT NULL, DEFAULT 'waiting', CHECK(status IN ('waiting','answering','voting','reveal','closed')) |
+| `round_number` | INTEGER | NOT NULL |
+| `closes_at` | TIMESTAMPTZ | |
+| `created_at` | TIMESTAMPTZ | DEFAULT NOW() |
+| | | UNIQUE(season_id, round_number) |
 
-### 4. Resume
-Represents uploaded resume files associated with candidates.
+**Critical:** `spy_user_id` must NEVER be returned by any query while `status != 'reveal'` and `status != 'closed'`.
 
-**Fields:**
-- `id`: Unique identifier for the resume record (Primary Key)
-- `filePath`: File system path to the uploaded resume (max 500 characters)
-- `fileType`: MIME type or file extension of the resume (max 50 characters)
-- `uploadDate`: Date and time when the resume was uploaded
-- `candidateId`: Foreign key referencing the Candidate
+**Round state machine:**
+```
+waiting → answering → voting → reveal → closed
+```
 
-**Validation Rules:**
-- File path is required and cannot exceed 500 characters
-- File type is required and cannot exceed 50 characters
-- Upload date is automatically set when file is uploaded
-- Supported file types: PDF and DOCX (max 10MB)
+### `answers`
 
-**Relationships:**
-- `candidate`: Many-to-one relationship with Candidate model
+| Column | Type | Constraints |
+|---|---|---|
+| `id` | UUID | PRIMARY KEY, DEFAULT gen_random_uuid() |
+| `round_id` | UUID | NOT NULL, REFERENCES rounds(id) ON DELETE CASCADE |
+| `user_id` | UUID | NOT NULL, REFERENCES auth.users(id) |
+| `content` | TEXT | NOT NULL |
+| `created_at` | TIMESTAMPTZ | DEFAULT NOW() |
+| | | UNIQUE(round_id, user_id) |
 
-### 5. Company
-Represents companies that post job positions and employ staff.
+**Rules:**
+- Only one answer per member per round.
+- Cannot be edited once submitted.
+- Can only be submitted during `answering` state.
 
-**Fields:**
-- `id`: Unique identifier for the company (Primary Key)
-- `name`: Unique company name
+### `votes`
 
-**Relationships:**
-- `employees`: One-to-many relationship with Employee model
-- `positions`: One-to-many relationship with Position model
+| Column | Type | Constraints |
+|---|---|---|
+| `id` | UUID | PRIMARY KEY, DEFAULT gen_random_uuid() |
+| `round_id` | UUID | NOT NULL, REFERENCES rounds(id) ON DELETE CASCADE |
+| `voter_id` | UUID | NOT NULL, REFERENCES auth.users(id) |
+| `accused_id` | UUID | NOT NULL, REFERENCES auth.users(id) |
+| `created_at` | TIMESTAMPTZ | DEFAULT NOW() |
+| | | UNIQUE(round_id, voter_id) |
+| | | CHECK(voter_id != accused_id) |
 
-### 6. Employee
-Represents employees within companies who can conduct interviews.
+**Rules:**
+- Only one vote per member per round.
+- Cannot vote for yourself (`voter_id != accused_id`).
+- Can only vote during `voting` state.
 
-**Fields:**
-- `id`: Unique identifier for the employee (Primary Key)
-- `name`: Employee's full name
-- `email`: Employee's unique email address
-- `role`: Employee's role or job title
-- `isActive`: Boolean indicating if the employee is currently active
-- `companyId`: Foreign key referencing the Company
+### `topics`
 
-**Relationships:**
-- `company`: Many-to-one relationship with Company model
-- `interviews`: One-to-many relationship with Interview model
+| Column | Type | Constraints |
+|---|---|---|
+| `id` | UUID | PRIMARY KEY, DEFAULT gen_random_uuid() |
+| `topic_normal` | TEXT | NOT NULL |
+| `topic_spy` | TEXT | NOT NULL |
+| `category` | TEXT | |
+| `is_active` | BOOLEAN | DEFAULT true |
 
-### 7. InterviewType
-Defines different types of interviews that can be conducted.
+Topics are copied into rounds at creation time. The `topics` table is the source pool.
 
-**Fields:**
-- `id`: Unique identifier for the interview type (Primary Key)
-- `name`: Name of the interview type (e.g., "Technical", "HR", "Behavioral")
-- `description`: Detailed description of the interview type (optional)
+### `ad_events`
 
-**Relationships:**
-- `interviewSteps`: One-to-many relationship with InterviewStep model
+| Column | Type | Constraints |
+|---|---|---|
+| `id` | UUID | PRIMARY KEY, DEFAULT gen_random_uuid() |
+| `round_id` | UUID | NOT NULL, REFERENCES rounds(id) |
+| `user_id` | UUID | NOT NULL, REFERENCES auth.users(id) |
+| `action` | TEXT | NOT NULL |
+| `created_at` | TIMESTAMPTZ | DEFAULT NOW() |
 
-### 8. InterviewFlow
-Represents a sequence of interview steps that define the hiring process.
-
-**Fields:**
-- `id`: Unique identifier for the interview flow (Primary Key)
-- `description`: Description of the interview flow process (optional)
-
-**Relationships:**
-- `interviewSteps`: One-to-many relationship with InterviewStep model
-- `positions`: One-to-many relationship with Position model
-
-### 9. InterviewStep
-Represents individual steps within an interview flow.
-
-**Fields:**
-- `id`: Unique identifier for the interview step (Primary Key)
-- `name`: Name of the interview step
-- `orderIndex`: Numeric order of this step within the flow
-- `interviewFlowId`: Foreign key referencing the InterviewFlow
-- `interviewTypeId`: Foreign key referencing the InterviewType
-
-**Relationships:**
-- `interviewFlow`: Many-to-one relationship with InterviewFlow model
-- `interviewType`: Many-to-one relationship with InterviewType model
-- `applications`: One-to-many relationship with Application model
-- `interviews`: One-to-many relationship with Interview model
-
-### 10. Position
-Represents job positions available for application.
-
-**Fields:**
-- `id`: Unique identifier for the position (Primary Key)
-- `companyId`: Foreign key referencing the Company (required)
-- `interviewFlowId`: Foreign key referencing the InterviewFlow (required)
-- `title`: Job title (required, max 100 characters)
-- `description`: Brief description of the position (required)
-- `status`: Current status of the position (default: "Draft", valid values: Open, Contratado, Cerrado, Borrador)
-- `isVisible`: Boolean indicating if the position is publicly visible (default: false)
-- `location`: Job location (required)
-- `jobDescription`: Detailed job description (required)
-- `requirements`: Job requirements and qualifications (optional)
-- `responsibilities`: Job responsibilities (optional)
-- `salaryMin`: Minimum salary range (optional, must be >= 0)
-- `salaryMax`: Maximum salary range (optional, must be >= 0 and >= salaryMin)
-- `employmentType`: Type of employment (e.g., "Full-time", "Part-time", "Contract") (optional)
-- `benefits`: Job benefits description (optional)
-- `companyDescription`: Description of the hiring company (optional)
-- `applicationDeadline`: Deadline for applications (optional, must be a future date)
-- `contactInfo`: Contact information for inquiries (optional)
-
-**Validation Rules:**
-- Title is required and cannot exceed 100 characters
-- Description, location, and jobDescription are required fields
-- Status must be one of: Open, Contratado, Cerrado, Borrador
-- Company and interview flow references must exist in the database
-- Salary values must be non-negative numbers
-- Application deadline must be a future date if provided
-
-**Relationships:**
-- `company`: Many-to-one relationship with Company model
-- `interviewFlow`: Many-to-one relationship with InterviewFlow model
-- `applications`: One-to-many relationship with Application model
-
-### 11. Application
-Represents a candidate's application to a specific position.
-
-**Fields:**
-- `id`: Unique identifier for the application (Primary Key)
-- `applicationDate`: Date when the application was submitted
-- `currentInterviewStep`: Current step in the interview process
-- `notes`: Additional notes about the application (optional)
-- `positionId`: Foreign key referencing the Position
-- `candidateId`: Foreign key referencing the Candidate
-- `interviewStepId`: Foreign key referencing the current InterviewStep
-
-**Relationships:**
-- `position`: Many-to-one relationship with Position model
-- `candidate`: Many-to-one relationship with Candidate model
-- `interviewStep`: Many-to-one relationship with InterviewStep model
-- `interviews`: One-to-many relationship with Interview model
-
-### 12. Interview
-Represents individual interview sessions conducted as part of an application.
-
-**Fields:**
-- `id`: Unique identifier for the interview (Primary Key)
-- `interviewDate`: Date and time of the interview
-- `result`: Interview result or outcome (optional)
-- `score`: Numeric score or rating from the interview (optional)
-- `notes`: Interview notes and feedback (optional)
-- `applicationId`: Foreign key referencing the Application
-- `interviewStepId`: Foreign key referencing the InterviewStep
-- `employeeId`: Foreign key referencing the conducting Employee
-
-**Relationships:**
-- `application`: Many-to-one relationship with Application model
-- `interviewStep`: Many-to-one relationship with InterviewStep model
-- `employee`: Many-to-one relationship with Employee model
+Records when a member watches a rewarded ad and what benefit was unlocked. Cannot be used after `reveal` or `closed` states.
 
 ## Entity Relationship Diagram
 
 ```mermaid
 erDiagram
-    Candidate {
-        Int id PK
-        String firstName
-        String lastName
-        String email UK
-        String phone
-        String address
+    groups {
+        UUID id PK
+        VARCHAR name
+        VARCHAR invite_code UK
+        UUID creator_id FK
+        TIMESTAMPTZ created_at
     }
-    Education {
-        Int id PK
-        String institution
-        String title
-        DateTime startDate
-        DateTime endDate
-        Int candidateId FK
+    group_members {
+        UUID id PK
+        UUID group_id FK
+        UUID user_id FK
+        INT season_points
+        INT total_points
+        INT times_spy
+        INT correct_detections
+        TIMESTAMPTZ joined_at
     }
-    WorkExperience {
-        Int id PK
-        String company
-        String position
-        String description
-        DateTime startDate
-        DateTime endDate
-        Int candidateId FK
+    seasons {
+        UUID id PK
+        UUID group_id FK
+        INT season_number
+        TEXT status
+        UUID champion_user_id FK
+        TIMESTAMPTZ started_at
+        TIMESTAMPTZ ended_at
     }
-    Resume {
-        Int id PK
-        String filePath
-        String fileType
-        DateTime uploadDate
-        Int candidateId FK
+    rounds {
+        UUID id PK
+        UUID season_id FK
+        UUID group_id FK
+        UUID spy_user_id FK
+        TEXT topic_normal
+        TEXT topic_spy
+        TEXT status
+        INT round_number
+        TIMESTAMPTZ closes_at
+        TIMESTAMPTZ created_at
     }
-    Company {
-        Int id PK
-        String name UK
+    answers {
+        UUID id PK
+        UUID round_id FK
+        UUID user_id FK
+        TEXT content
+        TIMESTAMPTZ created_at
     }
-    Employee {
-        Int id PK
-        String name
-        String email UK
-        String role
-        Boolean isActive
-        Int companyId FK
+    votes {
+        UUID id PK
+        UUID round_id FK
+        UUID voter_id FK
+        UUID accused_id FK
+        TIMESTAMPTZ created_at
     }
-    InterviewType {
-        Int id PK
-        String name
-        String description
-    }
-    InterviewFlow {
-        Int id PK
-        String description
-    }
-    InterviewStep {
-        Int id PK
-        String name
-        Int orderIndex
-        Int interviewFlowId FK
-        Int interviewTypeId FK
-    }
-    Position {
-        Int id PK
-        String title
-        String description
-        String status
-        Boolean isVisible
-        String location
-        String jobDescription
-        String requirements
-        String responsibilities
-        Float salaryMin
-        Float salaryMax
-        String employmentType
-        String benefits
-        String companyDescription
-        DateTime applicationDeadline
-        String contactInfo
-        Int companyId FK
-        Int interviewFlowId FK
-    }
-    Application {
-        Int id PK
-        DateTime applicationDate
-        Int currentInterviewStep
-        String notes
-        Int positionId FK
-        Int candidateId FK
-        Int interviewStepId FK
-    }
-    Interview {
-        Int id PK
-        DateTime interviewDate
-        String result
-        Int score
-        String notes
-        Int applicationId FK
-        Int interviewStepId FK
-        Int employeeId FK
+    topics {
+        UUID id PK
+        TEXT topic_normal
+        TEXT topic_spy
+        TEXT category
+        BOOLEAN is_active
     }
 
-    Candidate ||--o{ Education : "has"
-    Candidate ||--o{ WorkExperience : "has"
-    Candidate ||--o{ Resume : "has"
-    Candidate ||--o{ Application : "submits"
-    
-    Company ||--o{ Employee : "employs"
-    Company ||--o{ Position : "offers"
-    
-    InterviewType ||--o{ InterviewStep : "defines"
-    InterviewFlow ||--o{ InterviewStep : "includes"
-    InterviewFlow ||--o{ Position : "guides"
-    
-    Position ||--o{ Application : "receives"
-    Application ||--o{ Interview : "includes"
-    
-    InterviewStep ||--o{ Application : "current_step"
-    InterviewStep ||--o{ Interview : "conducted_at"
-    
-    Employee ||--o{ Interview : "conducts"
+    groups ||--o{ group_members : "has members"
+    groups ||--o{ seasons : "has seasons"
+    groups ||--o{ rounds : "has rounds"
+    seasons ||--o{ rounds : "contains"
+    rounds ||--o{ answers : "receives"
+    rounds ||--o{ votes : "receives"
 ```
 
 ## Key Design Principles
 
-1. **Referential Integrity**: All foreign key relationships ensure data consistency across the system.
-
-2. **Flexibility**: The interview flow system allows for customizable hiring processes per position.
-
-3. **Audit Trail**: Application and interview dates provide a complete timeline of the hiring process.
-
-4. **Extensibility**: The modular design allows for easy addition of new features and data points.
-
-5. **Data Normalization**: The model follows database normalization principles to minimize redundancy and ensure data integrity.
-
-## Notes
-
-- All `id` fields serve as primary keys with auto-increment functionality
-- Foreign key relationships maintain referential integrity
-- Optional fields allow for flexible data entry while maintaining required core information
-- The interview system supports multi-step hiring processes with different types of interviews
-- Email fields have unique constraints to prevent duplicate accounts 
+1. **`spy_user_id` is a security boundary** — RLS policies and query layers must never expose it while the round is active.
+2. **`total_points` are sacred** — never reset, they represent a player's all-time history.
+3. **`season_points` are ephemeral** — reset to 0 at each new season start.
+4. **Invite codes are immutable** — once generated, never regenerated.
+5. **One active instance per group** — enforced for both seasons and rounds.
+6. **Spy selection is server-only** — `spy_user_id` is populated only by the `create-round` Edge Function.
